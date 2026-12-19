@@ -1,4 +1,4 @@
-import type { Capsule, Circle, GroupPost, UserProfile } from '../../types';
+import type { Capsule, Circle, CommunityGroup, GroupPost, UserProfile } from '../../types';
 import type {
   AlgorithmEvent,
   AlgorithmUserStats,
@@ -13,7 +13,11 @@ import type {
   SmartFeedScoreWeights,
   UserInterestProfile
 } from '../../types/algorithm';
-import { computeContentScores } from './algorithmConfig';
+import {
+  CORE_INTEREST_CATEGORIES,
+  getAdjacentTopicsFor,
+  LEGACY_TOPIC_EQUIVALENTS
+} from './algorithmConfig';
 import { algorithmCoreService } from './algorithmCoreService';
 import { algorithmEventService } from './algorithmEventService';
 import { algorithmUserService } from './algorithmUserService';
@@ -37,6 +41,7 @@ export interface SmartFeedContext {
   reportedTargetIds?: Iterable<string>;
   viewedTargetIds?: Iterable<string>;
   circlesById?: Map<string, Circle> | Record<string, Circle>;
+  groupsById?: Map<string, CommunityGroup> | Record<string, CommunityGroup>;
   usersById?: Map<string, UserProfile> | Record<string, UserProfile>;
   userInterests?: UserInterestProfile | null;
   userStats?: AlgorithmUserStats | null;
@@ -63,20 +68,9 @@ export const SMART_FEED_WEIGHTS: SmartFeedScoreWeights = {
   topicRepeatWindowPenalty: 9
 };
 
-export const ADJACENT_TOPIC_CLUSTERS: Record<string, string[]> = {
-  sante: ['medecine', 'science', 'societe'],
-  medecine: ['sante', 'science', 'education'],
-  technologie: ['science', 'entrepreneuriat', 'education'],
-  education: ['science', 'langues', 'technologie', 'culture'],
-  science: ['technologie', 'medecine', 'sante', 'agriculture'],
-  sport: ['sante', 'societe', 'actualites'],
-  actualites: ['societe', 'entrepreneuriat', 'culture'],
-  culture: ['langues', 'societe', 'education'],
-  entrepreneuriat: ['technologie', 'agriculture', 'actualites'],
-  agriculture: ['science', 'entrepreneuriat', 'societe'],
-  langues: ['culture', 'education', 'societe'],
-  societe: ['actualites', 'culture', 'education', 'sante']
-};
+export const ADJACENT_TOPIC_CLUSTERS: Record<string, string[]> = Object.fromEntries(
+  CORE_INTEREST_CATEGORIES.map((cat) => [cat.id, [...cat.adjacentTopics]])
+);
 
 const FEED_CACHE_PREFIX = 'zaure_smart_feed_cache_';
 const CACHE_TTL_MS = 90_000;
@@ -815,6 +809,7 @@ export class SmartFeedEngineImpl implements SmartEngineExtension {
         reportedSet,
         viewedSet,
         circlesById: context.circlesById,
+        groupsById: context.groupsById,
         userInterests: context.userInterests || null,
         userStats: context.userStats || null,
         nowMs
@@ -863,13 +858,19 @@ export class SmartFeedEngineImpl implements SmartEngineExtension {
 
   private resolveContentSignal(
     item: UnifiedFeedCandidate,
-    circlesById?: Map<string, Circle> | Record<string, Circle>
+    circlesById?: Map<string, Circle> | Record<string, Circle>,
+    groupsById?: Map<string, CommunityGroup> | Record<string, CommunityGroup>
   ): ContentSignal {
     const cached = contentAnalysisService.getCachedSignal(item.id);
 
     if (item.kind === 'post') {
       const post = item.data as GroupPost;
+      const group =
+        post.groupId && post.groupId !== 'public'
+          ? getFromLookup(groupsById, post.groupId)
+          : undefined;
       return contentAnalysisService.analyzePost(post, {
+        group: group || null,
         viewsCount: cached?.viewsCount ?? 0,
         hidesCount: cached?.hidesCount ?? 0,
         reportsCount: cached?.reportsCount ?? 0,
@@ -949,7 +950,8 @@ export class SmartFeedEngineImpl implements SmartEngineExtension {
   private computeTopicAffinity(
     signal: ContentSignal,
     userInterests: UserInterestProfile | null,
-    behaviorMultiplier: number
+    behaviorMultiplier: number,
+    emergingTopicBoostMap?: Map<string, number>
   ): { score: number; adjacentScore: number; matchedTopics: string[] } {
     if (!userInterests || !userInterests.interests) {
       return { score: 0, adjacentScore: 0, matchedTopics: [] };
@@ -959,7 +961,16 @@ export class SmartFeedEngineImpl implements SmartEngineExtension {
     const matchedWeights: Array<{ topic: string; weight: number }> = [];
 
     for (const topic of candidatesTopics) {
-      const rawWeight = userInterests.interests[topic] || 0;
+      let rawWeight = userInterests.interests[topic] || 0;
+      if (rawWeight <= 0) {
+        const equivs = LEGACY_TOPIC_EQUIVALENTS[topic] || [];
+        for (const eq of equivs) {
+          const eqWeight = userInterests.interests[eq] || 0;
+          if (eqWeight > 0) {
+            rawWeight = Math.max(rawWeight, eqWeight * 0.72);
+          }
+        }
+      }
       if (rawWeight > 0) {
         matchedWeights.push({ topic, weight: rawWeight });
       }
@@ -970,20 +981,33 @@ export class SmartFeedEngineImpl implements SmartEngineExtension {
     let directRaw = 0;
     matchedWeights.forEach((entry, idx) => {
       const topicNorm = Math.min(1, entry.weight / 10);
-      const decayFactor = idx === 0 ? 1 : Math.pow(0.45, idx);
+      const decayFactor = idx === 0 ? 1 : Math.pow(0.48, idx);
       directRaw += topicNorm * decayFactor;
     });
 
+    let emergingBoost = 0;
+    if (emergingTopicBoostMap && emergingTopicBoostMap.size > 0) {
+      for (const topic of candidatesTopics) {
+        const boost = emergingTopicBoostMap.get(topic);
+        if (boost && boost > emergingBoost) {
+          emergingBoost = boost;
+        }
+      }
+    }
+
     const directScore = Math.min(
       SMART_FEED_WEIGHTS.interestMax,
-      (directRaw / 1.45) * SMART_FEED_WEIGHTS.interestMax * behaviorMultiplier
+      (directRaw / 1.45) * SMART_FEED_WEIGHTS.interestMax * behaviorMultiplier + emergingBoost
     );
 
-    // Adjacent discovery ("susceptibles d'intéresser") even when exact topic score is small/zero
+    // Adjacent discovery ("susceptibles d'intéresser") across all 25+ & custom categories
     let adjacentRaw = 0;
     if (matchedWeights.length === 0 || directScore < 10) {
       for (const topic of candidatesTopics) {
-        const neighbors = ADJACENT_TOPIC_CLUSTERS[topic] || [];
+        const neighbors =
+          getAdjacentTopicsFor(topic).length > 0
+            ? getAdjacentTopicsFor(topic)
+            : ADJACENT_TOPIC_CLUSTERS[topic] || [];
         for (const neighbor of neighbors) {
           const w = userInterests.interests[neighbor] || 0;
           if (w > 0) {
@@ -1015,6 +1039,7 @@ export class SmartFeedEngineImpl implements SmartEngineExtension {
       reportedSet: Set<string>;
       viewedSet: Set<string>;
       circlesById?: Map<string, Circle> | Record<string, Circle>;
+      groupsById?: Map<string, CommunityGroup> | Record<string, CommunityGroup>;
       userInterests: UserInterestProfile | null;
       userStats: AlgorithmUserStats | null;
       nowMs: number;
@@ -1028,7 +1053,7 @@ export class SmartFeedEngineImpl implements SmartEngineExtension {
 
     for (const { item, meta } of authorized) {
       const key = candidateKey(item);
-      const signal = this.resolveContentSignal(item, ctx.circlesById);
+      const signal = this.resolveContentSignal(item, ctx.circlesById, ctx.groupsById);
       signalByItemKey.set(key, signal);
 
       creatorPostCounts.set(meta.authorId, (creatorPostCounts.get(meta.authorId) || 0) + 1);
@@ -1049,6 +1074,24 @@ export class SmartFeedEngineImpl implements SmartEngineExtension {
     const behaviorMultiplier =
       realSignalsCount >= 8 ? 1.0 : realSignalsCount >= 3 ? 0.78 : 0.55;
 
+    // Precompute diversity & emerging topic boosts once (O(1) per post) to avoid single-topic bubbles
+    const diversityMetrics = ctx.userInterests
+      ? interestAnalysisService.getInterestDiversityMetrics(ctx.userInterests)
+      : null;
+    const emergingBoostMap = new Map<string, number>();
+    if (ctx.userId) {
+      const emergingList = interestAnalysisService.getEmergingInterests(ctx.userId, 5);
+      for (const em of emergingList) {
+        if (em.mappedTopic) {
+          const nextVal = Math.min(3.2, Math.max(1.0, em.velocityScore * 0.65));
+          emergingBoostMap.set(
+            em.mappedTopic,
+            Math.max(emergingBoostMap.get(em.mappedTopic) || 0, nextVal)
+          );
+        }
+      }
+    }
+
     // 2. Score every authorized candidate mathematically
     const baseEntries: RankedFeedEntry<T>[] = [];
 
@@ -1056,27 +1099,42 @@ export class SmartFeedEngineImpl implements SmartEngineExtension {
       const key = candidateKey(item);
       const signal = signalByItemKey.get(key)!;
 
-      // Refresh decay score cleanly relative to current timestamp
-      const refreshedScores = computeContentScores({
-        publishedAt: meta.createdAt || signal.publishedAt,
-        viewsCount: signal.viewsCount || 0,
-        likesCount: signal.likesCount || 0,
-        commentsCount: signal.commentsCount || 0,
-        sharesCount: signal.sharesCount || 0,
-        savesCount: signal.savesCount || 0,
-        hidesCount: signal.hidesCount || 0,
-        reportsCount: signal.reportsCount || 0,
-        videoCompletionsCount: signal.videoCompletionsCount || 0,
-        hasRichMedia: signal.contentType !== 'text' && signal.contentType !== 'texte',
-        nowMs: ctx.nowMs
-      });
-
       const pubMs = parseTimestampMs(meta.createdAt || signal.publishedAt, ctx.nowMs - 86_400_000);
       const ageHours = Math.max(0, (ctx.nowMs - pubMs) / 3_600_000);
 
-      // (a) Interest match + adjacent discovery
-      const { score: interestScore, adjacentScore: adjacentDiscoveryScore, matchedTopics } =
-        this.computeTopicAffinity(signal, ctx.userInterests, behaviorMultiplier);
+      // Use authentic quality & popularity computed by ContentIntelligenceEngine, refreshing age decay
+      const refreshedScores = {
+        qualityScore: signal.qualityScore,
+        popularityScore: signal.popularityScore,
+        decayScore:
+          Math.round(((signal.popularityScore + 1) / Math.pow(ageHours + 2, 1.35)) * 1000) / 1000
+      };
+
+      // (a) Interest match + adjacent discovery + anti-bubble cross-domain popular exploration
+      const topicAff = this.computeTopicAffinity(
+        signal,
+        ctx.userInterests,
+        behaviorMultiplier,
+        emergingBoostMap
+      );
+      const interestScore = topicAff.score;
+      let adjacentDiscoveryScore = topicAff.adjacentScore;
+      const matchedTopics = topicAff.matchedTopics;
+
+      if (
+        diversityMetrics?.dominantTopic &&
+        diversityMetrics.dominantShare >= 0.55 &&
+        matchedTopics.length === 0 &&
+        (signal.hidesCount || 0) === 0 &&
+        (signal.reportsCount || 0) === 0 &&
+        refreshedScores.qualityScore >= 35 &&
+        refreshedScores.popularityScore >= 3
+      ) {
+        // Gentle discovery lift for popular quality content outside user's dominant bubble
+        adjacentDiscoveryScore = round2(
+          Math.min(SMART_FEED_WEIGHTS.adjacentDiscoveryMax, Math.max(adjacentDiscoveryScore, 3.2))
+        );
+      }
 
       // (b) Social graph & author affinity
       const isFollowed = ctx.followingSet.has(meta.authorId);

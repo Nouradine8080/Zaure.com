@@ -699,7 +699,7 @@ async function startServer() {
         ? Array.from(new Set([mappedCategory, ...topics]))
         : topics.length > 0
           ? topics
-          : ['societe'];
+          : ['vie_quotidienne'];
 
       const publishedAt = body.publishedAt || new Date().toISOString();
       const scores = computeContentScores({
@@ -712,7 +712,9 @@ async function startServer() {
         hidesCount: Math.max(0, Number(body.hidesCount) || 0),
         reportsCount: Math.max(0, Number(body.reportsCount) || 0),
         videoCompletionsCount: Math.max(0, Number(body.videoCompletionsCount) || 0),
-        hasRichMedia: Boolean(body.hasRichMedia)
+        hasRichMedia: Boolean(body.hasRichMedia),
+        textSample: body.text || '',
+        topicMatchCount: topics.length
       });
 
       const signal: ContentSignal = {

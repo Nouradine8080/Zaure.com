@@ -11,7 +11,7 @@ import type {
   UserInterestProfile
 } from '../../types/algorithm';
 import {
-  extractTopicsFromText,
+  LEGACY_TOPIC_EQUIVALENTS,
   normalizeCategoryToTopic
 } from './algorithmConfig';
 import { algorithmEventService } from './algorithmEventService';
@@ -243,10 +243,11 @@ class AlgorithmCoreServiceImpl {
   }): AlgorithmEvent | null {
     const { userId, eventType, post, group } = params;
     const categoryHint = group && group.id !== 'public' ? group.category : undefined;
-    const topics = extractTopicsFromText(
-      `${post.content || ''} ${post.poll?.question || ''}`,
-      categoryHint
-    );
+    const intel = contentAnalysisService.inspectPost(post, { group: group || null });
+    const topics = intel.signal.topics && intel.signal.topics.length > 0
+      ? intel.signal.topics
+      : [intel.primaryTopic];
+    const hashtags = intel.hashtags.slice(0, 5);
 
     const isVideo =
       eventType === 'video_view' ||
@@ -267,6 +268,7 @@ class AlgorithmCoreServiceImpl {
           publishedAt: post.createdAt,
           ...(categoryHint ? { category: normalizeCategoryToTopic(categoryHint) || categoryHint } : {}),
           ...(topics.length > 0 ? { topics } : {}),
+          ...(hashtags.length > 0 ? { hashtags } : {}),
           ...(params.reactionType ? { reactionType: params.reactionType } : {}),
           ...(typeof params.watchedSec === 'number' ? { watchedSec: params.watchedSec } : {}),
           ...(typeof params.durationSec === 'number' ? { durationSec: params.durationSec } : {}),
@@ -301,8 +303,11 @@ class AlgorithmCoreServiceImpl {
   }): AlgorithmEvent | null {
     const { userId, eventType, capsule, circle } = params;
     const categoryHint = circle?.categorie || capsule.circle_nom;
-    const textBody = capsule.type === 'audio' ? capsule.media_name || '' : capsule.contenu || '';
-    const topics = extractTopicsFromText(textBody, categoryHint);
+    const intel = contentAnalysisService.inspectCapsule(capsule, { circle: circle || null });
+    const topics = intel.signal.topics && intel.signal.topics.length > 0
+      ? intel.signal.topics
+      : [intel.primaryTopic];
+    const hashtags = intel.hashtags.slice(0, 5);
 
     return this.trackInteraction(
       {
@@ -318,6 +323,7 @@ class AlgorithmCoreServiceImpl {
           publishedAt: capsule.created_at,
           ...(categoryHint ? { category: normalizeCategoryToTopic(categoryHint) || categoryHint } : {}),
           ...(topics.length > 0 ? { topics } : {}),
+          ...(hashtags.length > 0 ? { hashtags } : {}),
           ...(params.reactionType ? { reactionType: params.reactionType } : {}),
           ...(typeof params.watchedSec === 'number' ? { watchedSec: params.watchedSec } : {}),
           ...(typeof params.durationSec === 'number' ? { durationSec: params.durationSec } : {}),
@@ -467,8 +473,15 @@ class AlgorithmCoreServiceImpl {
    */
   scoreContentAffinityPreview(signal: ContentSignal, profile: UserInterestProfile): number {
     let score = signal.qualityScore * 0.35 + signal.decayScore * 12;
-    for (const cat of signal.categories || []) {
-      const interestWeight = profile.interests?.[cat] || 0;
+    const allTopics = Array.from(new Set([...(signal.topics || []), ...(signal.categories || [])]));
+    for (const cat of allTopics) {
+      let interestWeight = profile.interests?.[cat] || 0;
+      if (interestWeight <= 0) {
+        const equivs = LEGACY_TOPIC_EQUIVALENTS[cat] || [];
+        for (const eq of equivs) {
+          interestWeight = Math.max(interestWeight, (profile.interests?.[eq] || 0) * 0.72);
+        }
+      }
       score += Math.min(40, interestWeight * 2.5);
     }
     if (profile.affinityAuthors && signal.authorId && profile.affinityAuthors[signal.authorId]) {

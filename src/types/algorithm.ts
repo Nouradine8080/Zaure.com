@@ -22,19 +22,92 @@ export type AlgorithmTargetType =
   | 'group'
   | 'search';
 
-export type InterestTopicId =
-  | 'sante'
-  | 'medecine'
+export type UniversalInterestTopicId =
+  | 'divertissement'
+  | 'sport'
+  | 'musique'
+  | 'cinema'
+  | 'culture'
+  | 'vie_quotidienne'
+  | 'societe'
+  | 'actualites'
+  | 'entrepreneuriat'
+  | 'commerce'
   | 'technologie'
   | 'education'
-  | 'science'
-  | 'sport'
-  | 'actualites'
-  | 'culture'
-  | 'entrepreneuriat'
+  | 'sante'
+  | 'religion'
+  | 'voyages'
+  | 'cuisine'
+  | 'mode'
+  | 'art_photo'
   | 'agriculture'
-  | 'langues'
-  | 'societe';
+  | 'automobile'
+  | 'gaming'
+  | 'environnement'
+  | 'science'
+  | 'famille'
+  | 'developpement_personnel';
+
+export type LegacyInterestTopicId = 'medecine' | 'langues';
+
+export type CoreInterestTopicId = UniversalInterestTopicId | LegacyInterestTopicId;
+
+/**
+ * Extensible topic identifier: covers all 25+ core generalist categories
+ * and allows future runtime-registered categories without breaking the engine.
+ */
+export type InterestTopicId = CoreInterestTopicId | (string & {});
+
+export interface InterestCategoryDefinition {
+  id: InterestTopicId;
+  label: string;
+  description?: string;
+  keywords: string[];
+  categoryAliases: string[];
+  adjacentTopics: InterestTopicId[];
+  isLegacyAlias?: boolean;
+}
+
+export interface TextTopicMatchDetail {
+  topic: InterestTopicId;
+  score: number;
+  matchedTerms: string[];
+  sources: Array<'title' | 'body' | 'hashtag' | 'category'>;
+}
+
+export interface TextTopicAnalysisResult {
+  topics: InterestTopicId[];
+  details: TextTopicMatchDetail[];
+  hashtags: string[];
+}
+
+export interface EmergingInterestEntry {
+  key: string;
+  kind: 'category' | 'hashtag';
+  label: string;
+  velocityScore: number;
+  recentMentions: number;
+  mappedTopic?: InterestTopicId;
+  lastSeenAt: string;
+}
+
+export interface InterestDiversityMetrics {
+  diversityIndex: number;
+  dominantTopic: InterestTopicId | null;
+  dominantShare: number;
+  activeCategoriesCount: number;
+}
+
+export interface UniversalInterestInsights {
+  userId: string;
+  topInterests: Array<{ id: InterestTopicId; label: string; score: number }>;
+  emergingInterests: EmergingInterestEntry[];
+  discoverySuggestions: Array<{ id: InterestTopicId; label: string; reason: 'adjacent' | 'explore' | 'emerging' }>;
+  diversity: InterestDiversityMetrics;
+  totalSignals: number;
+  updatedAt: string;
+}
 
 export type AlgorithmMetadataValue = string | number | boolean | string[];
 
@@ -92,6 +165,75 @@ export interface ContentSignal {
   popularityScore: number;
   decayScore: number;
   updatedAt: string;
+}
+
+export type ContentMediaAnalysisStatus =
+  | 'text_only'
+  | 'metadata_only'
+  | 'captions_or_transcript'
+  | 'multimodal_verified'
+  | 'unclassified_media';
+
+export interface ContentMediaModalityReport {
+  kind: 'image' | 'video' | 'audio' | 'document' | 'poll' | 'link' | 'text';
+  count: number;
+  status: ContentMediaAnalysisStatus;
+  visualRecognitionOperational: boolean;
+  videoTranscriptionOperational: boolean;
+  extractedMetadataTerms: string[];
+  notes: string;
+}
+
+export interface ContentQualityBreakdown {
+  informationalDepth: number;
+  topicRelevanceConfidence: number;
+  authenticEngagement: number;
+  freshnessBonus: number;
+  negativePenalty: number;
+  artificialPenalty: number;
+  suspicionFlags: string[];
+  finalQualityScore: number;
+}
+
+export interface ContentIntelligenceReport {
+  contentId: string;
+  contentKind: 'post' | 'capsule';
+  contentType: string;
+  primaryTopic: InterestTopicId;
+  secondaryTopics: InterestTopicId[];
+  topicDetails: TextTopicMatchDetail[];
+  hashtags: string[];
+  hasHashtags: boolean;
+  declaredCategory?: string | null;
+  mediaAnalysis: ContentMediaModalityReport;
+  qualityBreakdown: ContentQualityBreakdown;
+  signal: ContentSignal;
+  analyzedAt: string;
+}
+
+export interface MultimodalMediaAnalyzerInput {
+  contentId: string;
+  mediaKind: 'image' | 'video' | 'audio' | 'document';
+  mediaUrl?: string;
+  mediaName?: string;
+  mimeType?: string;
+  captionText?: string;
+  transcriptText?: string;
+}
+
+export interface MultimodalMediaAnalyzerResult {
+  topics?: InterestTopicId[];
+  extractedTerms?: string[];
+  transcriptText?: string;
+  verifiedByModel?: boolean;
+}
+
+export interface MultimodalMediaAnalyzer {
+  id: string;
+  supports: Array<'image' | 'video' | 'audio' | 'document'>;
+  analyzeMedia: (
+    input: MultimodalMediaAnalyzerInput
+  ) => MultimodalMediaAnalyzerResult | null | Promise<MultimodalMediaAnalyzerResult | null>;
 }
 
 export interface AlgorithmUserStats {

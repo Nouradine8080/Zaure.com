@@ -6,6 +6,7 @@ import type {
   TrackEventInput
 } from '../../types/algorithm';
 import {
+  extractHashtags,
   extractTopicsFromText,
   isValidFirestoreDocId,
   normalizeTextForMatching,
@@ -152,6 +153,7 @@ class AlgorithmEventServiceImpl {
 
   buildSanitizedEvent(input: TrackEventInput): AlgorithmEvent | null {
     if (!input.userId || !isValidFirestoreDocId(input.userId, 128)) return null;
+    if ((input.targetType as string) === 'message') return null;
     if (!VALID_ALGORITHM_EVENT_TYPES.includes(input.eventType)) return null;
 
     let targetId = (input.targetId || '').trim();
@@ -176,6 +178,10 @@ class AlgorithmEventServiceImpl {
       );
       if (extracted.length > 0 && !Array.isArray(rawMeta.topics)) {
         rawMeta.topics = extracted;
+      }
+      const tags = extractHashtags(stripSensitivePatterns(input.textSample));
+      if (tags.length > 0 && !Array.isArray(rawMeta.hashtags)) {
+        rawMeta.hashtags = tags.slice(0, 6);
       }
     }
 
